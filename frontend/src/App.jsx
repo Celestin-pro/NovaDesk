@@ -8,8 +8,12 @@ import {
   ListTree,
   MemoryStick,
   Monitor,
+  Play,
   RefreshCw,
+  Rocket,
   ServerCog,
+  ShieldAlert,
+  Terminal,
   Thermometer,
 } from "lucide-react";
 
@@ -19,6 +23,8 @@ const navigation = [
   { id: "overview", label: "Vue", icon: Gauge },
   { id: "services", label: "Services", icon: ServerCog },
   { id: "processes", label: "Processus", icon: ListTree },
+  { id: "deployments", label: "Deploiements", icon: Rocket },
+  { id: "terminal", label: "Terminal", icon: Terminal },
 ];
 
 function formatBytes(value) {
@@ -68,6 +74,22 @@ async function fetchJson(path) {
   return response.json();
 }
 
+async function postJson(path, body = {}) {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new Error(`${path} returned ${response.status}`);
+  }
+
+  return response.json();
+}
+
 function Metric({ icon: Icon, label, value, detail, tone = "neutral" }) {
   return (
     <article className={`metric metric--${tone}`}>
@@ -99,27 +121,85 @@ export default function App() {
   const [system, setSystem] = useState(null);
   const [processes, setProcesses] = useState([]);
   const [services, setServices] = useState({ available: false, services: [] });
+  const [deployments, setDeployments] = useState({ enabled: false, deployments: [] });
+  const [terminalStatus, setTerminalStatus] = useState({ enabled: false });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [command, setCommand] = useState("pwd && ls -la");
+  const [commandCwd, setCommandCwd] = useState("");
+  const [commandTimeout, setCommandTimeout] = useState(10);
+  const [allowDangerous, setAllowDangerous] = useState(false);
+  const [commandRunning, setCommandRunning] = useState(false);
+  const [commandResult, setCommandResult] = useState(null);
+  const [deploymentRunning, setDeploymentRunning] = useState("");
+  const [deploymentResult, setDeploymentResult] = useState(null);
 
   async function loadDashboard() {
     setLoading(true);
     setError("");
 
     try {
-      const [systemData, processData, serviceData] = await Promise.all([
-        fetchJson("/api/system"),
-        fetchJson("/api/processes?limit=8"),
-        fetchJson("/api/services?limit=12"),
-      ]);
+      const [systemData, processData, serviceData, terminalData, deploymentData] =
+        await Promise.all([
+          fetchJson("/api/system"),
+          fetchJson("/api/processes?limit=8"),
+          fetchJson("/api/services?limit=12"),
+          fetchJson("/api/terminal/status"),
+          fetchJson("/api/deployments"),
+        ]);
 
       setSystem(systemData);
       setProcesses(processData);
       setServices(serviceData);
+      setTerminalStatus(terminalData);
+      setDeployments(deploymentData);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function runCommand(event) {
+    event.preventDefault();
+    setCommandRunning(true);
+    setCommandResult(null);
+
+    try {
+      const result = await postJson("/api/terminal/execute", {
+        command,
+        cwd: commandCwd || null,
+        timeout: Number(commandTimeout),
+        allowDangerous,
+      });
+      setCommandResult(result);
+    } catch (requestError) {
+      setCommandResult({
+        ok: false,
+        message: requestError.message,
+        stdout: "",
+        stderr: "",
+      });
+    } finally {
+      setCommandRunning(false);
+    }
+  }
+
+  async function runDeployment(deploymentId) {
+    setDeploymentRunning(deploymentId);
+    setDeploymentResult(null);
+
+    try {
+      const result = await postJson(`/api/deployments/${deploymentId}/run`);
+      setDeploymentResult(result);
+    } catch (requestError) {
+      setDeploymentResult({
+        ok: false,
+        message: requestError.message,
+        results: [],
+      });
+    } finally {
+      setDeploymentRunning("");
     }
   }
 
@@ -218,6 +298,191 @@ export default function App() {
         </section>
 
         <section className={`view-grid view-grid--${activeView}`}>
+          {activeView === "deployments" && (
+            <>
+              <article className="panel panel--wide">
+                <div className="panel__heading">
+                  <div>
+                    <p className="eyebrow">Livraison</p>
+                    <h2>Deploiements</h2>
+                  </div>
+                  <span>{deployments.enabled ? "Actif" : "Verrouille"}</span>
+                </div>
+
+                {!deployments.enabled ? (
+                  <p className="warning-line">
+                    Activer avec INTERFACELINUX_ENABLE_DEPLOY=1 au demarrage du backend.
+                  </p>
+                ) : null}
+
+                <div className="deployment-list">
+                  {deployments.deployments.length > 0 ? (
+                    deployments.deployments.map((deployment) => (
+                      <div className="deployment-row" key={deployment.id}>
+                        <div>
+                          <strong>{deployment.name}</strong>
+                          <span>{deployment.id}</span>
+                          <p>{deployment.description || "Pipeline local"}</p>
+                        </div>
+                        <div className="deployment-row__meta">
+                          <span>{deployment.commands.length} commandes</span>
+                          <code>{deployment.workdir}</code>
+                        </div>
+                        <button
+                          className="primary-button"
+                          type="button"
+                          disabled={!deployments.enabled || deploymentRunning === deployment.id}
+                          onClick={() => runDeployment(deployment.id)}
+                        >
+                          <Play size={17} strokeWidth={2.2} />
+                          {deploymentRunning === deployment.id ? "En cours" : "Deployer"}
+                        </button>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="empty">Aucun manifest trouve</p>
+                  )}
+                </div>
+              </article>
+
+              {deploymentResult ? (
+                <article className="panel panel--wide">
+                  <div className="panel__heading">
+                    <div>
+                      <p className="eyebrow">Resultat</p>
+                      <h2>{deploymentResult.ok ? "Deploiement termine" : "Deploiement arrete"}</h2>
+                    </div>
+                    <span>{deploymentResult.message}</span>
+                  </div>
+                  <div className="command-stack">
+                    {deploymentResult.results?.map((result, index) => (
+                      <pre className="terminal-output" key={`${result.command}-${index}`}>
+{`$ ${result.command}
+exit ${result.exitCode ?? "-"} in ${result.durationMs ?? 0}ms
+
+${result.stdout || ""}
+${result.stderr || ""}`}
+                      </pre>
+                    ))}
+                  </div>
+                </article>
+              ) : null}
+            </>
+          )}
+
+          {activeView === "terminal" && (
+            <>
+              <article className="panel panel--wide">
+                <div className="panel__heading">
+                  <div>
+                    <p className="eyebrow">Shell</p>
+                    <h2>Terminal</h2>
+                  </div>
+                  <span>{terminalStatus.enabled ? "Actif" : "Verrouille"}</span>
+                </div>
+
+                {!terminalStatus.enabled ? (
+                  <p className="warning-line">
+                    Activer avec INTERFACELINUX_ENABLE_TERMINAL=1 au demarrage du backend.
+                  </p>
+                ) : null}
+
+                <form className="terminal-form" onSubmit={runCommand}>
+                  <label>
+                    Commande
+                    <textarea
+                      value={command}
+                      onChange={(event) => setCommand(event.target.value)}
+                      spellCheck="false"
+                    />
+                  </label>
+
+                  <div className="form-grid">
+                    <label>
+                      Repertoire
+                      <input
+                        value={commandCwd}
+                        onChange={(event) => setCommandCwd(event.target.value)}
+                        placeholder={terminalStatus.workdirRoot || "/home/user"}
+                      />
+                    </label>
+                    <label>
+                      Timeout
+                      <input
+                        max={terminalStatus.maxTimeout || 120}
+                        min="1"
+                        type="number"
+                        value={commandTimeout}
+                        onChange={(event) => setCommandTimeout(event.target.value)}
+                      />
+                    </label>
+                  </div>
+
+                  <label className="checkbox-line">
+                    <input
+                      checked={allowDangerous}
+                      onChange={(event) => setAllowDangerous(event.target.checked)}
+                      type="checkbox"
+                    />
+                    Autoriser les commandes bloquees
+                  </label>
+
+                  <button
+                    className="primary-button"
+                    disabled={!terminalStatus.enabled || !command.trim() || commandRunning}
+                    type="submit"
+                  >
+                    <Terminal size={17} strokeWidth={2.2} />
+                    {commandRunning ? "Execution" : "Executer"}
+                  </button>
+                </form>
+              </article>
+
+              {commandResult ? (
+                <article className="panel panel--wide">
+                  <div className="panel__heading">
+                    <div>
+                      <p className="eyebrow">Sortie</p>
+                      <h2>{commandResult.ok ? "Commande terminee" : "Commande refusee"}</h2>
+                    </div>
+                    <span>{commandResult.exitCode ?? commandResult.message}</span>
+                  </div>
+                  <pre className="terminal-output">
+{`$ ${commandResult.command || command}
+${commandResult.message || ""}
+
+${commandResult.stdout || ""}
+${commandResult.stderr || ""}`}
+                  </pre>
+                </article>
+              ) : null}
+
+              <article className="panel panel--wide">
+                <div className="panel__heading">
+                  <div>
+                    <p className="eyebrow">Garde-fous</p>
+                    <h2>Execution locale</h2>
+                  </div>
+                  <ShieldAlert size={20} strokeWidth={2.2} />
+                </div>
+                <dl className="details">
+                  <div>
+                    <dt>Racine</dt>
+                    <dd>{terminalStatus.workdirRoot || "-"}</dd>
+                  </div>
+                  <div>
+                    <dt>Timeout max</dt>
+                    <dd>{terminalStatus.maxTimeout || "-"}s</dd>
+                  </div>
+                  <div>
+                    <dt>Dossiers externes</dt>
+                    <dd>{terminalStatus.allowAnyWorkdir ? "Autorises" : "Bloques"}</dd>
+                  </div>
+                </dl>
+              </article>
+            </>
+          )}
+
           {(activeView === "overview" || activeView === "services") && (
             <article className="panel panel--wide">
               <div className="panel__heading">

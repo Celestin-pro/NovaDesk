@@ -1,0 +1,14 @@
+{
+  "id": "demo-webapp",
+  "name": "Demo webapp",
+  "description": "Example pipeline to adapt for a real app.",
+  "workdir": "/opt/interface-linux/apps/demo-webapp",
+  "timeout": 300,
+  "allowDangerous": false,
+  "commands": [
+    "git pull --ff-only",
+    "npm install",
+    "npm run build",
+    "sudo systemctl restart demo-webapp"
+  ]
+}
